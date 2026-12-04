@@ -57,24 +57,40 @@ def search(query_embedding: list[float], top_k: int = 5) -> list[RetrievedChunk]
         for p in results
     ]
 
+_SCROLL_PAGE_SIZE = 1000
+
+def _fetch_all_documents(client=None, page_size: int = _SCROLL_PAGE_SIZE) -> list[dict]:
+    client = client or get_client()
+    documents: list[dict] = []
+    seen: set[str] = set()
+    offset = None
+    while True:
+        points, next_offset = client.scroll(
+            collection_name=settings.qdrant_collection,
+            limit=page_size,
+            offset=offset,
+            with_payload=True,
+            with_vectors=False,
+        )
+        for point in points:
+            pid = str(point.id)
+            if pid in seen:
+                continue
+            seen.add(pid)
+            payload = point.payload or {}
+            documents.append(
+                {"text": payload.get("text", ""), "source": payload.get("source", ""), "id": pid}
+            )
+        if next_offset is None:
+            break
+        if next_offset == offset:
+            raise RuntimeError("Qdrant scroll cursor did not advance")
+        offset = next_offset
+    return documents
 
 def _build_sparse_index():
     from app.services.sparse_vector_service import SparseVectorIndex
-    client = get_client()
-    all_points, _next_page = client.scroll(
-        collection_name=settings.qdrant_collection,
-        limit=10000,
-        with_payload=True,
-        with_vectors=False,
-    )
-    documents = [
-        {
-            "text": point.payload.get("text", "") if point.payload else "",
-            "source": point.payload.get("source", "") if point.payload else "",
-            "id": str(point.id),
-        }
-        for point in all_points
-    ]
+    documents = _fetch_all_documents()
     sparse_index = SparseVectorIndex()
     sparse_index.fit(documents)
     return sparse_index
