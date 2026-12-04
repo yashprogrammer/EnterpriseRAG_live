@@ -1,9 +1,11 @@
 import threading
 
+from loguru import logger
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 
 from app.models import RetrievedChunk
+
 
 class SparseVectorIndex:
     def __init__(self) -> None:
@@ -15,21 +17,30 @@ class SparseVectorIndex:
 
     def fit(self, documents: list[dict]) -> None:
         with self._lock:
-            self.documents = documents
             if not documents:
+                self.documents = documents
                 self.matrix = None
                 return
 
             texts = [doc.get("text", "") for doc in documents]
             try:
-                self.matrix = self.vectorizer.fit_transform(texts)
-            except ValueError:
+                matrix = self.vectorizer.fit_transform(texts)
+            except ValueError as exc:
+                # Only an empty vocabulary (e.g. every token is a stop word) is
+                # an expected, non-fatal case. Any other ValueError is a real bug.
+                if "empty vocabulary" not in str(exc):
+                    raise
+                logger.warning("Sparse index has an empty vocabulary; sparse search disabled")
+                self.documents = documents
                 self.matrix = None
                 return
 
-            if self.matrix.shape[1] == 0:
-                self.matrix = None
-        
+            if matrix.shape[1] == 0:
+                matrix = None
+            # Publish documents and matrix together so they can never disagree.
+            self.documents = documents
+            self.matrix = matrix
+
 
     def search(self, query: str, top_k: int = 20) -> list[RetrievedChunk]:
         """Return top-k chunks by TF-IDF cosine similarity."""
@@ -75,4 +86,3 @@ def fuse_rrf(
         RetrievedChunk(text=text, source=meta[text]["source"], score=score)
         for text, score in sorted(scores.items(), key=lambda x: x[1], reverse=True)
     ]
-    
